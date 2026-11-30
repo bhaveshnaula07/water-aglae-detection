@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Secure Connect - Test Client</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 760px; margin: 24px auto; padding: 0 12px; }
+  fieldset { margin-bottom: 16px; }
+  input, button { padding: 6px 8px; margin: 3px 0; }
+  #log { border: 1px solid #ccc; height: 260px; overflow-y: auto; padding: 8px; background: #fafafa; }
+  .sys { color: #888; font-style: italic; }
+  pre { background: #f3f3f3; padding: 8px; overflow-x: auto; }
+</style>
+</head>
+<body>
+<h2>Secure Connect and Communication Platform</h2>
+
+<fieldset>
+  <legend>Auth</legend>
+  <input id="name" placeholder="Name">
+  <input id="email" placeholder="Email">
+  <input id="password" type="password" placeholder="Password (min 8)">
+  <br>
+  <button onclick="signup()">Signup</button>
+  <button onclick="login()">Login</button>
+  <button onclick="callNotes()">GET /api/notes</button>
+  <button onclick="addNote()">POST note</button>
+  <pre id="out">Responses appear here...</pre>
+</fieldset>
+
+<fieldset>
+  <legend>Real-time chat (needs login)</legend>
+  <div id="online"></div>
+  <div id="log"></div>
+  <small id="typing"></small><br>
+  <input id="room" placeholder="room" value="general" size="10">
+  <button onclick="joinRoom()">Join room</button>
+  <input id="msg" placeholder="Type a message" size="40" oninput="typing()">
+  <button onclick="send()">Send</button>
+</fieldset>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+let token = null, socket = null;
+const $ = (id) => document.getElementById(id);
+const show = (d) => ($('out').textContent = JSON.stringify(d, null, 2));
+
+async function api(path, method = 'GET', body) {
+  const res = await fetch(path, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json();
+  show({ status: res.status, ...data });
+  return data;
+}
+
+const signup = () => api('/api/auth/signup', 'POST', { name: $('name').value, email: $('email').value, password: $('password').value });
+
+async function login() {
+  const data = await api('/api/auth/login', 'POST', { email: $('email').value, password: $('password').value });
+  if (data.token) { token = data.token; connectSocket(); }
+}
+
+const callNotes = () => api('/api/notes');
+const addNote = () => api('/api/notes', 'POST', { title: 'My note', content: 'Created at ' + new Date().toLocaleTimeString() });
+
+function line(html, cls = '') {
+  const d = document.createElement('div');
+  d.className = cls; d.textContent = html;
+  $('log').appendChild(d); $('log').scrollTop = $('log').scrollHeight;
+}
+
+function connectSocket() {
+  if (socket) socket.disconnect();
+  socket = io({ auth: { token } });
+  socket.on('connect_error', (e) => line(e.message, 'sys'));
+  socket.on('system_message', (m) => line(m.text, 'sys'));
+  socket.on('error_message', (m) => line(m.error, 'sys'));
+  socket.on('room_history', ({ room, messages }) => messages.forEach((m) => line(`[#${room}] ${m.username}: ${m.text}`)));
+  socket.on('chat_message', (m) => line(`[#${m.room}] ${m.username}: ${m.text}`));
+  socket.on('online_users', (u) => ($('online').textContent = 'Online: ' + u.map((x) => x.name).join(', ')));
+  socket.on('typing', (t) => { $('typing').textContent = t.username + ' is typing...'; clearTimeout(window._t); window._t = setTimeout(() => ($('typing').textContent = ''), 1200); });
+}
+
+const joinRoom = () => socket && socket.emit('join_room', $('room').value);
+const typing = () => socket && socket.emit('typing', { room: $('room').value });
+function send() {
+  if (!socket) return line('Login first', 'sys');
+  socket.emit('chat_message', { room: $('room').value, text: $('msg').value });
+  $('msg').value = '';
+}
+</script>
+</body>
+</html>
