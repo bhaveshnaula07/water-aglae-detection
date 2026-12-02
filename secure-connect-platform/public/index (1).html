@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Canal Water Quality Monitor - Live Demo</title>
+<style>
+  :root { --bg:#f4f7f6; --card:#fff; --ink:#16302b; --mute:#5f726d; --line:#dbe5e2; --accent:#0f766e;
+          --low:#2e9e6b; --med:#b98200; --high:#d64545; --wait:#8a9893; --note:#fff7e0; --noteink:#5a4300; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0e1917; --card:#162522; --ink:#e4efec; --mute:#98aca7;
+          --line:#2a3f3b; --accent:#2dd4bf; --low:#4cc38a; --med:#e6b422; --high:#ef6b6b; --note:#3a3118; --noteink:#f3e2a6; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:18px 16px 6px; max-width:1200px; margin:0 auto; }
+  h1 { margin:0; font-size:21px; } header p { margin:4px 0 0; color:var(--mute); font-size:14px; }
+  .note { max-width:1200px; margin:10px auto 0; padding:9px 14px; background:var(--note); color:var(--noteink); border-radius:8px; font-size:13px; }
+  .wrap { max-width:1200px; margin:0 auto; padding:16px; display:grid; gap:16px; grid-template-columns:2fr 1fr; }
+  @media (max-width:900px) { .wrap { grid-template-columns:1fr; } }
+  .cards { grid-column:1/-1; display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; }
+  .node { cursor:pointer; text-align:left; font:inherit; color:inherit; } .node.sel { outline:2px solid var(--accent); }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .badge { padding:2px 10px; border-radius:99px; color:#fff; font-size:12px; font-weight:700; }
+  .vals { display:flex; gap:14px; margin-top:10px; font-size:12px; color:var(--mute); } .vals b { display:block; color:var(--ink); font-size:15px; }
+  h2 { font-size:14px; margin:0; }
+  .charts { display:grid; gap:12px; }
+  svg { width:100%; height:auto; display:block; margin-top:6px; } svg text { font-size:10px; fill:var(--mute); }
+  .alert { border-left:4px solid var(--med); padding:6px 10px; margin-top:8px; background:var(--bg); border-radius:4px; font-size:13px; }
+  .alert.critical { border-color:var(--high); } .alert small { display:block; color:var(--mute); }
+  .empty { color:var(--mute); font-size:13px; margin-top:8px; }
+  .bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:10px; }
+  button.ctl { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:7px 14px; font:inherit; font-size:13px; cursor:pointer; }
+  footer { max-width:1200px; margin:0 auto; padding:6px 16px 28px; color:var(--mute); font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Smart Canal Water Quality Monitor</h1>
+  <p>Early detection of algal blooms in irrigation canals: live sensor nodes, bloom-risk scoring and alerts.</p>
+  <div class="bar"><button class="ctl" id="restart">Restart simulation</button><span id="clock" style="font-size:13px;color:var(--mute)"></span></div>
+</header>
+<div class="note"><b>Demo with simulated data.</b> Three virtual canal nodes run in your browser. <code>canal-km-12</code> develops an algal bloom; the others only get rain turbidity spikes and should stay LOW. The full system (Raspberry Pi nodes, Kafka, trained ML model, FastAPI backend) is in the project repository; this page uses a simplified risk score so it can run as a static site.</div>
+<div class="wrap">
+  <div class="cards" id="cards"></div>
+  <section class="charts" id="charts"></section>
+  <aside class="card" style="align-self:start"><h2>Alerts</h2><div id="alerts"><div class="empty">No alerts yet.</div></div></aside>
+</div>
+<footer>Thresholds: dissolved oxygen &lt; 5 mg/L, pH &gt; 8.8, turbidity &gt; 60 NTU, plus bloom-risk level escalation. One simulation step = 10 minutes of canal time.</footer>
+
+<script>
+// ---- simulator (JS port of simulator/sim_core.py) ----
+function rng(seed){ return function(){ seed|=0; seed=seed+0x6D2B79F5|0; let t=Math.imul(seed^seed>>>15,1|seed);
+  t=t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; }; }
+function gauss(r){ let u=0,v=0; while(!u)u=r(); while(!v)v=r(); return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v); }
+const smooth=x=>{x=Math.min(1,Math.max(0,x)); return x*x*(3-2*x);};
+function bloomAt(t,b){ if(!b) return 0; const {start,ramp,hold,decay}=b;
+  if(t<start) return 0; if(t<start+ramp) return smooth((t-start)/ramp);
+  if(t<start+ramp+hold) return 1; const t0=start+ramp+hold; if(t<t0+decay) return 1-smooth((t-t0)/decay); return 0; }
+const N=700;
+function makeNode(id,bloom,seed){
+  const r=rng(seed), A=[0,0,0], spikes=[];
+  for(let i=0;i<N;i++) if(r()<0.004) spikes.push([i,15+25*r()]);
+  const out=[];
+  for(let i=0;i<N;i++){
+    const hour=(6+i*10/60)%24, d=Math.sin(2*Math.PI*(hour-9)/24), b=bloomAt(i,bloom);
+    A[0]=0.98*A[0]+gauss(r)*0.01; A[1]=0.98*A[1]+gauss(r)*0.03; A[2]=0.95*A[2]+gauss(r)*0.8;
+    let turb=10+A[2]+gauss(r)*0.6+40*b;
+    for(const [s,a] of spikes) if(i>=s&&i<s+12) turb+=a*Math.exp(-(i-s)/4);
+    out.push({ph:7.6+0.15*d+A[0]+gauss(r)*0.03+b*(1.3+0.5*d),
+              turbidity:Math.max(0,turb),
+              dissolved_oxygen:Math.max(0,8+0.8*d+A[1]+gauss(r)*0.12+b*(3*d-1)), hour});
+  }
+  return out;
+}
+// ---- simplified bloom-risk score: needs pH AND turbidity to rise together (rain only moves turbidity) ----
+const W=36, clamp=x=>Math.min(1,Math.max(0,x));
+const mean=a=>a.reduce((s,x)=>s+x,0)/a.length;
+function rawRisk(win){
+  const ph=mean(win.map(x=>x.ph)), tu=mean(win.map(x=>x.turbidity));
+  return Math.min(clamp((ph-7.85)/0.5), clamp((tu-14)/8));
+}
+const level=p=>p<0.35?"LOW":p<0.65?"MEDIUM":"HIGH", ORDER={WARMING_UP:0,LOW:1,MEDIUM:2,HIGH:3};
+const COLOR={LOW:"var(--low)",MEDIUM:"var(--med)",HIGH:"var(--high)",WARMING_UP:"var(--wait)"};
+
+const NODES=[["canal-km-04",null,11],["canal-km-12",{start:70,ramp:150,hold:150,decay:100},12],["canal-km-21",null,13]];
+const RULES=[["LOW_DO",r=>r.dissolved_oxygen<5,"critical",r=>`Dissolved oxygen ${r.dissolved_oxygen.toFixed(1)} mg/L is below 5.0`],
+             ["HIGH_PH",r=>r.ph>8.8,"warning",r=>`pH ${r.ph.toFixed(2)} is above 8.8`],
+             ["HIGH_TURBIDITY",r=>r.turbidity>60,"warning",r=>`Turbidity ${r.turbidity.toFixed(0)} NTU is above 60`]];
+let S, step, timer, selected="canal-km-12", alerts;
+const stamp=i=>{ const t=new Date(2026,5,1,6,0)-0+i*600000, d=new Date(t); return d.toISOString().slice(0,16).replace("T"," ").replace(/^\d{4}-/,""); };
+
+function reset(){
+  S=NODES.map(([id,b,seed])=>({id,data:makeNode(id,b,seed),hist:[],ema:null,level:"WARMING_UP",active:new Set()}));
+  alerts=[]; step=0; for(let i=0;i<W;i++) advance(); render();
+}
+function addAlert(n,type,sev,msg){ alerts.unshift({node:n.id,type,sev,msg,ts:stamp(step)}); alerts=alerts.slice(0,40); }
+function advance(){
+  for(const n of S){
+    const r=n.data[step]; n.hist.push(r); if(n.hist.length>150) n.hist.shift();
+    r.risk=null; let lv="WARMING_UP";
+    if(step>=W-1){ const p=rawRisk(n.data.slice(step-W+1,step+1)); n.ema=n.ema==null?p:0.4*p+0.6*n.ema; r.risk=n.ema; lv=level(n.ema); }
+    if(ORDER[lv]>=ORDER.MEDIUM && ORDER[lv]>ORDER[n.level])
+      addAlert(n,"BLOOM_RISK",lv==="HIGH"?"critical":"warning",`Algal-bloom risk ${lv} (${Math.round(n.ema*100)}%): early-warning signature detected`);
+    n.level=lv;
+    for(const [name,test,sev,msg] of RULES){
+      if(test(r)&&!n.active.has(name)){ n.active.add(name); addAlert(n,name,sev,msg(r)); }
+      else if(!test(r)) n.active.delete(name);
+    }
+  }
+  step++;
+}
+function chart(title,unit,vals,color,band){
+  if(vals.length<2) return `<div class="card"><h2>${title}</h2><div class="empty">Waiting for data…</div></div>`;
+  const w=360,h=110,pad=30; let lo=Math.min(...vals),hi=Math.max(...vals);
+  if(band!=null){lo=Math.min(lo,band);hi=Math.max(hi,band);} const sp=(hi-lo)||1;
+  const x=i=>pad+i/(vals.length-1)*(w-pad-6), y=v=>h-16-(v-lo)/sp*(h-30);
+  const pts=vals.map((v,i)=>`${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
+  return `<div class="card"><div class="row"><h2>${title}</h2><b>${vals[vals.length-1].toFixed(2)} ${unit}</b></div>
+  <svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${title} trend"><text x="0" y="${y(hi)+3}">${hi.toFixed(1)}</text><text x="0" y="${y(lo)+3}">${lo.toFixed(1)}</text>
+  ${band!=null?`<line x1="${pad}" x2="${w-6}" y1="${y(band)}" y2="${y(band)}" stroke="var(--high)" stroke-dasharray="4 3"/>`:""}
+  <polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2"/></svg></div>`;
+}
+function render(){
+  document.getElementById("clock").textContent="Canal time: "+stamp(Math.max(0,step-1))+"  ·  step "+step+"/"+N;
+  document.getElementById("cards").innerHTML=S.map(n=>{ const r=n.hist[n.hist.length-1];
+    return `<button class="card node ${n.id===selected?"sel":""}" data-id="${n.id}"><div class="row"><b>${n.id}</b><span class="badge" style="background:${COLOR[n.level]}">${n.level.replace("_"," ")}</span></div>
+    <div class="vals"><span>pH<b>${r.ph.toFixed(2)}</b></span><span>Turb.<b>${r.turbidity.toFixed(1)}</b></span><span>DO<b>${r.dissolved_oxygen.toFixed(1)}</b></span><span>Risk<b>${n.ema==null?"-":Math.round(n.ema*100)+"%"}</b></span></div></button>`; }).join("");
+  const n=S.find(x=>x.id===selected), h=n.hist;
+  document.getElementById("charts").innerHTML=
+    chart("pH (" +n.id+")","",h.map(x=>x.ph),"#0f766e",8.8)+chart("Turbidity","NTU",h.map(x=>x.turbidity),"#b45309",60)+
+    chart("Dissolved oxygen","mg/L",h.map(x=>x.dissolved_oxygen),"#3b82f6",5)+chart("Bloom risk (0-1)","",h.filter(x=>x.risk!=null).map(x=>x.risk),"#d64545",0.65);
+  document.getElementById("alerts").innerHTML=alerts.length?alerts.map(a=>`<div class="alert ${a.sev}"><b>${a.node}</b> · ${a.msg}<small>${a.type} · ${a.ts}</small></div>`).join(""):'<div class="empty">No alerts yet.</div>';
+}
+document.getElementById("cards").addEventListener("click",e=>{ const b=e.target.closest("[data-id]"); if(b){selected=b.dataset.id; render();} });
+document.getElementById("restart").onclick=()=>{ clearInterval(timer); reset(); timer=setInterval(tick,150); };
+function tick(){ if(step>=N){ clearInterval(timer); return; } advance(); render(); }
+reset(); timer=setInterval(tick,150);
+</script>
+</body>
+</html>
